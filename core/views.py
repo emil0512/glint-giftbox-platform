@@ -23,10 +23,11 @@ from django.utils.dateparse import parse_date
 from django.utils.encoding import force_bytes, force_str
 from django.utils.http import url_has_allowed_host_and_scheme, urlsafe_base64_encode, urlsafe_base64_decode
 from django.db import transaction
-from django.db.models import Count, F, Q, Sum
+from django.db.models import Case, Count, F, Q, Sum, Value, When
 from django.http import Http404, HttpResponse, JsonResponse
 from django.urls import reverse
 from django.views.decorators.http import require_POST
+from django.views.decorators.cache import never_cache
 from django.utils.html import escape
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -36,7 +37,7 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, Tabl
 
 from .models import (
     UserProfile, EventOccasion, Category, GiftBox, BoxItem, CatalogAssignment,
-    BoxConfiguration, BoxSelection, Order
+    BoxConfiguration, BoxSelection, Order, ProductEditHistory
 )
 from .forms import (
     RegisterForm, LoginForm, ProfileForm, CheckoutForm, AdminOrderUpdateForm,
@@ -147,9 +148,21 @@ def restore_order_inventory(order):
                 )
 
     for box_id, quantity in box_quantities.items():
-        GiftBox.objects.filter(pk=box_id).update(stock=F('stock') + quantity)
+        GiftBox.objects.filter(pk=box_id).update(
+            stock=F('stock') + quantity,
+            status=Case(
+                When(status='out_of_stock', is_active=True, then=Value('active')),
+                default=F('status'),
+            ),
+        )
     for item_id, quantity in item_quantities.items():
-        BoxItem.objects.filter(pk=item_id).update(stock=F('stock') + quantity)
+        BoxItem.objects.filter(pk=item_id).update(
+            stock=F('stock') + quantity,
+            status=Case(
+                When(status='out_of_stock', is_active=True, then=Value('active')),
+                default=F('status'),
+            ),
+        )
 
 
 def apply_order_date_filters(orders, request):
@@ -184,10 +197,73 @@ def get_or_set_session_key(request):
 
 
 def items_available_for_box(gift_box):
-    return BoxItem.objects.filter(is_active=True).filter(
+    return BoxItem.objects.filter(is_active=True, status='active').filter(
         Q(catalog_assignments__gift_box=gift_box)
         | Q(catalog_assignments__event=gift_box.event)
     ).distinct()
+
+
+def product_snapshot(product):
+    snapshot = {}
+    for field in product._meta.concrete_fields:
+        value = getattr(product, field.attname)
+        if value is not None and not isinstance(value, (bool, int, float, str)):
+            value = str(value)
+        snapshot[field.name] = value
+    if isinstance(product, GiftBox):
+        snapshot['event_name'] = product.event.name
+        snapshot['available_item_ids'] = list(
+            product.catalog_assignments.filter(box_item__isnull=False)
+            .values_list('box_item_id', flat=True)
+        )
+        snapshot['default_item_ids'] = list(
+            product.catalog_assignments.filter(box_item__isnull=False, is_default=True)
+            .values_list('box_item_id', flat=True)
+        )
+    else:
+        snapshot['categories'] = list(product.categories.values_list('name', flat=True))
+        snapshot['gift_box_ids'] = list(
+            product.catalog_assignments.filter(gift_box__isnull=False)
+            .values_list('gift_box_id', flat=True)
+        )
+        snapshot['event_ids'] = list(
+            product.catalog_assignments.filter(event__isnull=False)
+            .values_list('event_id', flat=True)
+        )
+        snapshot['default_gift_box_ids'] = list(
+            product.catalog_assignments.filter(
+                gift_box__isnull=False, is_default=True,
+            ).values_list('gift_box_id', flat=True)
+        )
+        snapshot['images'] = list(
+            product.catalog_assignments.exclude(image__isnull=True)
+            .exclude(image='').values_list('image', flat=True)
+        )
+    return snapshot
+
+
+def archive_product_version(product, product_type):
+    product = product.__class__.objects.get(pk=product.pk)
+    ProductEditHistory.objects.create(
+        product_type=product_type,
+        product_id=product.pk,
+        parent_id=product.pk,
+        snapshot=product_snapshot(product),
+    )
+
+
+def configuration_is_available(configuration):
+    box = configuration.gift_box
+    if not box or not box.is_available or box.stock < configuration.quantity:
+        return False
+    for selection in configuration.selections.select_related('box_item'):
+        item = selection.box_item
+        if (
+            not item or not item.is_available
+            or item.stock < selection.quantity * configuration.quantity
+        ):
+            return False
+    return True
 
 
 def replace_cart_selections(cart_item, selected_items):
@@ -253,9 +329,10 @@ def activate_account(request, uidb64, token):
     return redirect('login')
 
 
+@never_cache
 def register(request):
     if request.user.is_authenticated:
-        return redirect('home')
+        return redirect('admin_dashboard' if request.user.is_staff else 'profile')
 
     if request.method == 'POST':
         form = RegisterForm(request.POST)
@@ -297,9 +374,10 @@ def register(request):
     })
 
 
+@never_cache
 def user_login(request):
     if request.user.is_authenticated:
-        return redirect('home')
+        return redirect('admin_dashboard' if request.user.is_staff else 'profile')
 
     next_url = request.GET.get('next') or request.POST.get('next', '')
     if request.method == 'POST':
@@ -335,6 +413,7 @@ def user_login(request):
                 if authenticated_user:
                     cache.delete(cache_key)
                     login(request, authenticated_user)
+                    request.session['auth_history_guard'] = True
 
                     # Remember Me handling
                     if remember_me:
@@ -532,7 +611,9 @@ def privacy_policy(request):
 
 def home(request):
     occasions = EventOccasion.objects.filter(is_active=True).order_by('name')
-    featured_boxes = GiftBox.objects.filter(is_active=True).select_related('event')[:8]
+    featured_boxes = GiftBox.objects.filter(
+        is_active=True, status='active',
+    ).select_related('event')[:8]
     categories = Category.objects.filter(is_active=True)
     return render(request, 'home.html', {
         'occasions': occasions,
@@ -542,7 +623,7 @@ def home(request):
 
 
 def gift_boxes(request):
-    boxes = GiftBox.objects.filter(is_active=True).select_related('event')
+    boxes = GiftBox.objects.filter(is_active=True, status='active').select_related('event')
     occasions = EventOccasion.objects.filter(is_active=True).order_by('name')
     categories = Category.objects.filter(is_active=True)
 
@@ -583,7 +664,7 @@ def gift_boxes(request):
 
 def gift_boxes_by_event(request, event_id):
     occasion = get_object_or_404(EventOccasion, pk=event_id, is_active=True)
-    boxes = GiftBox.objects.filter(is_active=True).filter(
+    boxes = GiftBox.objects.filter(is_active=True, status='active').filter(
         Q(event=occasion) |
         Q(available_items__catalog_assignments__event=occasion)
     ).select_related('event').distinct()
@@ -592,6 +673,7 @@ def gift_boxes_by_event(request, event_id):
     recommended_items = BoxItem.objects.filter(
         catalog_assignments__event=occasion,
         is_active=True,
+        status='active',
     ).distinct()
 
     category_name = request.GET.get('category')
@@ -644,10 +726,12 @@ def search_gift_boxes(request):
 
 
 def gift_box_detail(request, box_id):
-    box = get_object_or_404(GiftBox, pk=box_id, is_active=True)
-    default_items = box.default_items.filter(is_active=True)
+    box = get_object_or_404(GiftBox, pk=box_id)
+    default_items = box.default_items.filter(is_active=True, status='active')
     available_items = items_available_for_box(box)
-    related_boxes = GiftBox.objects.filter(event=box.event, is_active=True).exclude(id=box.id)[:3]
+    related_boxes = GiftBox.objects.filter(
+        event=box.event, is_active=True, status='active',
+    ).exclude(id=box.id)[:3]
 
     default_total = box.get_default_total()
 
@@ -657,6 +741,7 @@ def gift_box_detail(request, box_id):
         'available_items': available_items,
         'default_total': default_total,
         'related_boxes': related_boxes,
+        'can_purchase': box.is_available,
     })
 
 
@@ -671,10 +756,13 @@ def customizer_builder(request, box_id):
     Step 2: Personalization (Recipient name mandatory, custom quote, message, instructions)
     Step 3: Comprehensive Review & Price Breakdown
     """
-    box = get_object_or_404(GiftBox, pk=box_id, is_active=True)
+    box = get_object_or_404(GiftBox, pk=box_id, is_active=True, status='active', stock__gt=0)
     available_items = list(items_available_for_box(box))
     available_items_by_id = {item.pk: item for item in available_items}
-    default_item_ids = list(box.default_items.filter(is_active=True).values_list('id', flat=True))
+    default_item_ids = list(
+        box.default_items.filter(is_active=True, status='active', stock__gt=0)
+        .values_list('id', flat=True)
+    )
 
     # Pre-population states (from draft, cart edit, or reorder)
     draft_id = request.GET.get('draft_id')
@@ -811,7 +899,9 @@ def save_draft_api(request):
         personalization_message = data.get('personalization_message', '').strip()
         special_instructions = data.get('special_instructions', '').strip()
 
-        gift_box = get_object_or_404(GiftBox, id=box_id, is_active=True)
+        gift_box = get_object_or_404(
+            GiftBox, id=box_id, is_active=True, status='active', stock__gt=0,
+        )
         session_key = get_or_set_session_key(request)
 
         if draft_id:
@@ -909,7 +999,7 @@ def add_to_cart_from_builder(request, box_id):
     if request.method != 'POST':
         return redirect('gift_boxes')
 
-    box = get_object_or_404(GiftBox, pk=box_id, is_active=True)
+    box = get_object_or_404(GiftBox, pk=box_id, is_active=True, status='active', stock__gt=0)
     session_key = get_or_set_session_key(request)
 
     cart_item_id = request.POST.get('cart_item_id')
@@ -956,7 +1046,7 @@ def add_to_cart_from_builder(request, box_id):
         except (TypeError, ValueError):
             messages.error(request, f'Enter a valid quantity for {item_obj.name}.')
             return redirect('customizer_builder', box_id=box.pk)
-        if qty < 1 or qty > item_obj.stock:
+        if not item_obj.is_available or qty < 1 or qty > item_obj.stock:
             messages.error(request, f'Only {item_obj.stock} of {item_obj.name} are currently available.')
             return redirect('customizer_builder', box_id=box.pk)
         verified_items.append({
@@ -1019,6 +1109,10 @@ def cart_view(request):
             session_key=session_key, status=BoxConfiguration.CART,
         ).select_related('gift_box', 'gift_box__event').prefetch_related('selections')
 
+    cart_items = list(cart_items)
+    for item in cart_items:
+        item.product_available = configuration_is_available(item)
+    can_checkout = bool(cart_items) and all(item.product_available for item in cart_items)
     subtotal = sum(item.get_total_price() for item in cart_items)
     tax_amount = round(subtotal * settings.TAX_RATE, 2)
     shipping_amount = Decimal('0.00') if subtotal >= settings.FREE_SHIPPING_THRESHOLD or subtotal == 0 else settings.FLAT_SHIPPING_FEE
@@ -1031,6 +1125,7 @@ def cart_view(request):
         'shipping_amount': shipping_amount,
         'grand_total': grand_total,
         'free_shipping_threshold': settings.FREE_SHIPPING_THRESHOLD,
+        'can_checkout': can_checkout,
     })
 
 
@@ -1048,7 +1143,10 @@ def update_cart_quantity(request, item_id, action):
 
     if action == 'increase':
         next_quantity = item.quantity + 1
-        if not item.gift_box or item.gift_box.stock < next_quantity:
+        if (
+            not item.gift_box or not item.gift_box.is_available
+            or item.gift_box.stock < next_quantity
+        ):
             messages.error(request, 'There is not enough gift box stock to increase this quantity.')
         else:
             selections = item.selections.select_related('box_item')
@@ -1056,6 +1154,7 @@ def update_cart_quantity(request, item_id, action):
                 selection.item_name
                 for selection in selections
                 if not selection.box_item_id
+                or not selection.box_item.is_available
                 or selection.box_item.stock < selection.quantity * next_quantity
             ]
             if unavailable:
@@ -1108,6 +1207,9 @@ def checkout(request):
     if not cart_items.exists():
         messages.warning(request, '🛒 Your cart is currently empty! Add some gift boxes before checking out.')
         return redirect('gift_boxes')
+    if any(not configuration_is_available(item) for item in cart_items):
+        messages.error(request, 'Your cart contains an out-of-stock product. Remove it or update the cart before checkout.')
+        return redirect('cart')
 
     subtotal = sum(item.get_total_price() for item in cart_items)
     tax_amount = round(subtotal * settings.TAX_RATE, 2)
@@ -1184,7 +1286,7 @@ def _complete_checkout(request, checkout_data):
                 required_item_stock = {}
                 for configuration in locked_items:
                     box = locked_boxes.get(configuration.gift_box_id)
-                    if not box or not box.is_active:
+                    if not box or not box.is_active or box.status != 'active':
                         raise ValidationError('A gift box in your cart is no longer available.')
                     configuration.gift_box = box
                     required_box_stock[box.pk] = (
@@ -1210,7 +1312,7 @@ def _complete_checkout(request, checkout_data):
 
                 stocked_items = {
                     item.pk: item for item in BoxItem.objects.select_for_update()
-                    .filter(pk__in=required_item_stock, is_active=True)
+                    .filter(pk__in=required_item_stock, is_active=True, status='active')
                 }
                 if len(stocked_items) != len(required_item_stock):
                     raise ValidationError('A selected product is no longer available.')
@@ -1262,16 +1364,18 @@ def _complete_checkout(request, checkout_data):
                     configuration.freeze()
                     configuration.order = order
                     configuration.status = BoxConfiguration.ORDERED
-                    configuration.gift_box.stock = F('stock') - configuration.quantity
-                    configuration.gift_box.save(update_fields=['stock'])
-                    configuration.gift_box.refresh_from_db(fields=['stock'])
+                    box = configuration.gift_box
+                    box.stock -= configuration.quantity
+                    box.save(update_fields=['stock'])
                     configuration.save(update_fields=[
                         'box_name_at_order', 'base_price_at_order',
                         'unit_price_at_order', 'order', 'status',
                     ])
 
                 for item_id, quantity in required_item_stock.items():
-                    BoxItem.objects.filter(pk=item_id).update(stock=F('stock') - quantity)
+                    catalog_item = stocked_items[item_id]
+                    catalog_item.stock -= quantity
+                    catalog_item.save(update_fields=['stock'])
 
                 profile, _ = UserProfile.objects.get_or_create(user=request.user)
                 profile.phone = checkout_data['phone']
@@ -1323,7 +1427,7 @@ def profile(request):
         user=request.user, status=BoxConfiguration.DRAFT,
     ).select_related('gift_box')
     available_gift_boxes = GiftBox.objects.filter(
-        is_active=True,
+        is_active=True, status='active',
     ).select_related('event').order_by('name')
     draft_sort = request.GET.get('draft_sort', 'recent')
     if draft_sort == 'name':
@@ -1642,6 +1746,7 @@ def admin_dashboard(request):
 def admin_products_list(request):
     boxes = GiftBox.objects.all().select_related('event').order_by('name')
     items = BoxItem.objects.all().order_by('name')
+    history = ProductEditHistory.objects.filter(status='archived')
     categories = Category.objects.filter(is_active=True)
     occasions = EventOccasion.objects.all()
 
@@ -1650,7 +1755,28 @@ def admin_products_list(request):
     min_price = request.GET.get('min_price', '').strip()
     max_price = request.GET.get('max_price', '').strip()
     stock_filter = request.GET.get('stock', '').strip()
+    status_filter = request.GET.get('status', 'all').strip()
     sort_by = request.GET.get('sort', 'name')
+
+    valid_statuses = {'all', 'active', 'out_of_stock', 'archived', 'deleted'}
+    if status_filter not in valid_statuses:
+        messages.error(request, 'Select a valid product status filter.')
+        status_filter = 'all'
+    if status_filter == 'active':
+        boxes = boxes.filter(status='active', stock__gt=0)
+        items = items.filter(status='active', stock__gt=0)
+        history = history.none()
+    elif status_filter == 'out_of_stock':
+        boxes = boxes.filter(Q(status='out_of_stock') | Q(stock=0))
+        items = items.filter(Q(status='out_of_stock') | Q(stock=0))
+        history = history.none()
+    elif status_filter == 'deleted':
+        boxes = boxes.filter(status='deleted')
+        items = items.filter(status='deleted')
+        history = history.none()
+    elif status_filter == 'archived':
+        boxes = boxes.none()
+        items = items.none()
 
     if query:
         boxes = boxes.filter(Q(name__icontains=query))
@@ -1659,6 +1785,7 @@ def admin_products_list(request):
             Q(description__icontains=query) |
             Q(catalog_assignments__category__name__icontains=query)
         ).distinct()
+        history = history.filter(snapshot__name__icontains=query)
 
     if category_filter:
         items = items.filter(catalog_assignments__category__name=category_filter).distinct()
@@ -1706,6 +1833,7 @@ def admin_products_list(request):
     box_sort, item_sort = sort_fields[sort_by]
     boxes = boxes.order_by(box_sort)
     items = items.order_by(item_sort)
+    history = history.order_by('-archived_at')
 
     return render(request, 'admin_portal/products.html', {
         'boxes': boxes,
@@ -1718,6 +1846,10 @@ def admin_products_list(request):
         'max_price': max_price,
         'stock_filter': stock_filter,
         'sort_by': sort_by,
+        'status_filter': status_filter,
+        'product_history': history,
+        'gift_box_history_count': history.filter(product_type='gift_box').count(),
+        'box_item_history_count': history.filter(product_type='box_item').count(),
     })
 
 
@@ -1741,7 +1873,13 @@ def admin_box_edit(request, pk):
     if request.method == 'POST':
         form = GiftBoxForm(request.POST, request.FILES, instance=box)
         if form.is_valid():
-            box = form.save()
+            with transaction.atomic():
+                if form.has_changed():
+                    archive_product_version(box, 'gift_box')
+                box = form.save(commit=False)
+                box.status = 'active' if box.is_active else 'out_of_stock'
+                box.save()
+                form.save_m2m()
             log_admin_action(request.user, f"Edited Gift Box: {box.name}", request)
             messages.success(request, f"✅ Gift Box '{box.name}' updated.")
             return redirect('admin_products')
@@ -1755,9 +1893,23 @@ def admin_box_edit(request, pk):
 def admin_box_delete(request, pk):
     box = get_object_or_404(GiftBox, pk=pk)
     name = box.name
-    box.delete()
+    box.status = 'deleted'
+    box.is_active = False
+    box.save(update_fields=['status', 'is_active'])
     log_admin_action(request.user, f"Deleted Gift Box: {name}", request)
-    messages.success(request, f"🗑️ Gift Box '{name}' deleted.")
+    messages.success(request, f"Gift Box '{name}' marked as deleted and is no longer available.")
+    return redirect('admin_products')
+
+
+@user_passes_test(is_admin, login_url='login')
+@require_POST
+def admin_box_restore(request, pk):
+    box = get_object_or_404(GiftBox, pk=pk)
+    box.status = 'active'
+    box.is_active = True
+    box.save(update_fields=['status', 'is_active'])
+    log_admin_action(request.user, f"Restored Gift Box: {box.name}", request)
+    messages.success(request, f"Gift Box '{box.name}' restored.")
     return redirect('admin_products')
 
 
@@ -1781,7 +1933,13 @@ def admin_box_item_edit(request, pk):
     if request.method == 'POST':
         form = BoxItemForm(request.POST, request.FILES, instance=item)
         if form.is_valid():
-            item = form.save()
+            with transaction.atomic():
+                if form.has_changed():
+                    archive_product_version(item, 'box_item')
+                item = form.save(commit=False)
+                item.status = 'active' if item.is_active else 'out_of_stock'
+                item.save()
+                form.save_box_assignments()
             log_admin_action(request.user, f"Edited Item: {item.name}", request)
             messages.success(request, f"✅ Item '{item.name}' updated.")
             return redirect('admin_products')
@@ -1795,9 +1953,23 @@ def admin_box_item_edit(request, pk):
 def admin_box_item_delete(request, pk):
     item = get_object_or_404(BoxItem, pk=pk)
     name = item.name
-    item.delete()
+    item.status = 'deleted'
+    item.is_active = False
+    item.save(update_fields=['status', 'is_active'])
     log_admin_action(request.user, f"Deleted Item: {name}", request)
-    messages.success(request, f"🗑️ Item '{name}' deleted.")
+    messages.success(request, f"Item '{name}' marked as deleted and is no longer available.")
+    return redirect('admin_products')
+
+
+@user_passes_test(is_admin, login_url='login')
+@require_POST
+def admin_box_item_restore(request, pk):
+    item = get_object_or_404(BoxItem, pk=pk)
+    item.status = 'active'
+    item.is_active = True
+    item.save(update_fields=['status', 'is_active'])
+    log_admin_action(request.user, f"Restored Item: {item.name}", request)
+    messages.success(request, f"Item '{item.name}' restored.")
     return redirect('admin_products')
 
 

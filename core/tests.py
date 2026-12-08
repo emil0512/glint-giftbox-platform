@@ -15,7 +15,7 @@ from datetime import timedelta
 from core.forms import BoxItemForm, CheckoutForm, RegisterForm
 from core.models import (
     UserProfile, EventOccasion, Category, GiftBox, BoxItem, CatalogAssignment,
-    BoxConfiguration, BoxSelection, Order
+    BoxConfiguration, BoxSelection, Order, ProductEditHistory
 )
 from django.apps import apps
 
@@ -78,12 +78,12 @@ class GlintPlatformTests(TestCase):
         self.assertContains(response, 'GLINT')
         self.assertContains(response, 'data-bs-toggle="dropdown"')
         self.assertContains(response, reverse('gift_boxes_by_event', args=[self.occasion.pk]))
-        self.assertEqual(len(list(apps.get_app_config('core').get_models())), 9)
+        self.assertEqual(len(list(apps.get_app_config('core').get_models())), 10)
         core_tables = [
             table for table in connection.introspection.table_names()
             if table.startswith('core_')
         ]
-        self.assertEqual(len(core_tables), 9)
+        self.assertEqual(len(core_tables), 10)
 
     def test_event_recommendations_appear_in_catalog_and_builder(self):
         recommended = BoxItem.objects.create(
@@ -171,6 +171,44 @@ class GlintPlatformTests(TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertContains(response, 'id="ambient-layer"')
                 self.assertContains(response, 'class="butterfly-flutter"')
+
+    def test_authenticated_pages_are_not_cached_and_login_history_redirects_to_dashboard(self):
+        self.client.force_login(self.user)
+
+        response = self.client.get(reverse('profile'))
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('no-store', response['Cache-Control'])
+
+        response = self.client.get(reverse('login'))
+        self.assertRedirects(response, reverse('profile'))
+
+    def test_successful_login_marks_first_authenticated_page_for_history_logout(self):
+        response = self.client.post(reverse('login'), {
+            'username_or_email': self.user.username,
+            'password': 'Password123',
+            'remember_me': 'on',
+        })
+        self.assertRedirects(response, reverse('profile'), fetch_redirect_response=False)
+        self.assertTrue(self.client.session.get('auth_history_guard'))
+
+        response = self.client.get(reverse('profile'))
+        self.assertContains(response, 'data-auth-history-guard="true"')
+        self.assertNotIn('auth_history_guard', self.client.session)
+        self.assertContains(response, 'js/session-history.js')
+
+    def test_login_page_is_not_cached_and_does_not_restore_credentials(self):
+        response = self.client.get(reverse('login'))
+        self.assertIn('no-store', response['Cache-Control'])
+        self.assertContains(response, 'autocomplete="off"')
+        self.assertContains(response, 'js/auth.js')
+
+    def test_auth_forms_include_password_visibility_toggles(self):
+        login_response = self.client.get(reverse('login'))
+        self.assertContains(login_response, 'data-password-toggle="id_password"')
+
+        register_response = self.client.get(reverse('register'))
+        self.assertContains(register_response, 'data-password-toggle="id_password"')
+        self.assertContains(register_response, 'data-password-toggle="id_password_confirm"')
 
     def test_guest_draft_can_be_saved_and_resumed(self):
         response = self.client.post(
@@ -750,6 +788,7 @@ class GlintPlatformTests(TestCase):
         self.assertRedirects(response, reverse('admin_products'))
         box = GiftBox.objects.get(name='Admin Created Box')
 
+        box_id_before_edit = box.pk
         box_edit_url = reverse('admin_box_edit', args=[box.pk])
         self.assertEqual(self.client.get(box_edit_url).status_code, 200)
         response = self.client.post(box_edit_url, {
@@ -765,6 +804,11 @@ class GlintPlatformTests(TestCase):
         box.refresh_from_db()
         self.assertEqual(box.name, 'Admin Edited Box')
         self.assertEqual(box.base_price, Decimal('450.00'))
+        self.assertEqual(box.pk, box_id_before_edit)
+        box_version = ProductEditHistory.objects.get(product_type='gift_box')
+        self.assertEqual(box_version.parent_id, box.pk)
+        self.assertEqual(box_version.status, 'archived')
+        self.assertEqual(box_version.snapshot['name'], 'Admin Created Box')
 
         item_create_url = reverse('admin_box_item_create')
         self.assertEqual(self.client.get(item_create_url).status_code, 200)
@@ -791,13 +835,82 @@ class GlintPlatformTests(TestCase):
         item.refresh_from_db()
         self.assertEqual(item.name, 'Admin Edited Item')
         self.assertEqual(item.price, Decimal('85.00'))
+        self.assertEqual(ProductEditHistory.objects.filter(product_type='box_item').count(), 1)
+        self.assertEqual(
+            ProductEditHistory.objects.get(product_type='box_item').snapshot['name'],
+            'Admin Created Item',
+        )
 
         response = self.client.post(reverse('admin_box_item_delete', args=[item.pk]))
         self.assertRedirects(response, reverse('admin_products'))
-        self.assertFalse(BoxItem.objects.filter(pk=item.pk).exists())
+        item.refresh_from_db()
+        self.assertEqual(item.status, 'deleted')
+        self.assertFalse(item.is_active)
+        response = self.client.post(reverse('admin_box_item_restore', args=[item.pk]))
+        self.assertRedirects(response, reverse('admin_products'))
+        item.refresh_from_db()
+        self.assertEqual(item.status, 'active')
+
         response = self.client.post(reverse('admin_box_delete', args=[box.pk]))
         self.assertRedirects(response, reverse('admin_products'))
-        self.assertFalse(GiftBox.objects.filter(pk=box.pk).exists())
+        box.refresh_from_db()
+        self.assertEqual(box.status, 'deleted')
+        self.assertFalse(box.is_active)
+        response = self.client.post(reverse('admin_box_restore', args=[box.pk]))
+        self.assertRedirects(response, reverse('admin_products'))
+        box.refresh_from_db()
+        self.assertEqual(box.status, 'active')
+        self.assertContains(self.client.get(reverse('admin_products'), {'status': 'archived'}), 'Archived / Out of Stock')
+
+    def test_inactive_products_are_not_purchasable_and_cart_blocks_checkout(self):
+        self.client.login(username='testuser', password='Password123')
+        configuration = BoxConfiguration.objects.create(
+            user=self.user,
+            gift_box=self.box,
+            status=BoxConfiguration.CART,
+            personalization_name='Aarav',
+        )
+        BoxSelection.objects.create(configuration=configuration, box_item=self.item1)
+
+        self.box.status = 'deleted'
+        self.box.is_active = False
+        self.box.save(update_fields=['status', 'is_active'])
+
+        self.item1.status = 'deleted'
+        self.item1.is_active = False
+        self.item1.save(update_fields=['status', 'is_active'])
+        add_response = self.client.post(reverse('add_to_cart', args=[self.box.pk]), {
+            'personalization_name': 'To Ananya',
+            'selected_items_json': json.dumps([{'id': self.item1.pk, 'qty': 1}]),
+        })
+        self.assertRedirects(add_response, reverse('customizer_builder', args=[self.box.pk]))
+        self.assertEqual(BoxConfiguration.objects.filter(status=BoxConfiguration.CART).count(), 1)
+
+        catalog_response = self.client.get(reverse('gift_boxes'))
+        self.assertNotContains(catalog_response, self.box.name)
+        detail_response = self.client.get(reverse('gift_box_detail', args=[self.box.pk]))
+        self.assertContains(detail_response, 'Out of Stock')
+        self.assertContains(detail_response, 'disabled')
+        self.assertEqual(
+            self.client.post(reverse('add_to_cart', args=[self.box.pk]), {}).status_code,
+            404,
+        )
+
+        cart_response = self.client.get(reverse('cart'))
+        self.assertContains(cart_response, 'Out of Stock')
+        self.assertContains(cart_response, 'must be removed before checkout')
+        response = self.client.post(reverse('checkout'), {
+            'full_name': 'Test Customer',
+            'email': 'test@example.com',
+            'phone': '9876543210',
+            'shipping_address': '123 Rose Street',
+            'city': 'Bengaluru',
+            'state': 'Karnataka',
+            'postal_code': '560001',
+            'payment_method': 'card',
+        })
+        self.assertRedirects(response, reverse('cart'))
+        self.assertEqual(Order.objects.count(), 0)
 
     def test_customer_order_history_can_filter_by_date_and_status(self):
         recent_order = Order.objects.create(

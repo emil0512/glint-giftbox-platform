@@ -64,19 +64,21 @@
                                        id="cb-item-{{ item.id }}"
                                        class="form-check-input item-checkbox"
                                        data-item-id="{{ item.id }}"
+                                       {% if item.stock == 0 %}disabled{% endif %}
                                        style="width: 20px; height: 20px;">
                                 <div>
                                     <label for="cb-item-{{ item.id }}" class="fw-bold mb-0" style="cursor: pointer;">
                                         {{ item.name }}
                                     </label>
                                     <small class="text-muted d-block">{{ item.category_name }} • ₹{{ item.price }} each</small>
+                                    {% if item.stock == 0 %}<span class="badge bg-secondary">Out of Stock</span>{% endif %}
                                 </div>
                             </div>
                             <div class="d-flex align-items-center gap-2">
                                 <div class="btn-group btn-group-sm">
-                                    <button type="button" class="btn btn-outline-secondary qty-btn-minus" data-item-id="{{ item.id }}">-</button>
+                                    <button type="button" class="btn btn-outline-secondary qty-btn-minus" data-item-id="{{ item.id }}" {% if item.stock == 0 %}disabled{% endif %}>-</button>
                                     <span class="btn btn-outline-secondary disabled" id="qty-val-{{ item.id }}">0</span>
-                                    <button type="button" class="btn btn-outline-secondary qty-btn-plus" data-item-id="{{ item.id }}">+</button>
+                                    <button type="button" class="btn btn-outline-secondary qty-btn-plus" data-item-id="{{ item.id }}" {% if item.stock == 0 %}disabled{% endif %}>+</button>
                                 </div>
                                 <strong style="min-width: 60px; text-align: right;">₹{{ item.price }}</strong>
                             </div>

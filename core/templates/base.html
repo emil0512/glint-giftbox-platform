@@ -10,7 +10,10 @@
     <link rel="stylesheet" href="{% static 'css/style.css' %}">
     {% block extra_css %}{% endblock %}
 </head>
-<body class="glint-body {% block body_class %}{% endblock %}">
+<body class="glint-body {% block body_class %}{% endblock %}"
+      data-authenticated="{% if user.is_authenticated %}true{% else %}false{% endif %}"
+      data-auth-history-guard="{% if auth_history_guard %}true{% else %}false{% endif %}"
+      data-login-url="{% url 'login' %}">
     {% block ambient_background %}
         {% include 'ambient_motion.html' %}
     {% endblock %}
@@ -70,7 +73,7 @@
                                 {% endif %}
                                 <li><hr class="dropdown-divider"></li>
                                 <li>
-                                    <form method="POST" action="{% url 'logout' %}">
+                                    <form id="logoutForm" method="POST" action="{% url 'logout' %}">
                                         {% csrf_token %}
                                         <button type="submit" class="dropdown-item">Logout</button>
                                     </form>
@@ -111,7 +114,14 @@
     {% endblock %}
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="{% static 'js/session-history.js' %}"></script>
     <script>
+        window.addEventListener('pageshow', event => {
+            if (event.persisted && document.body.dataset.authenticated === 'true') {
+                window.location.reload();
+            }
+        });
+
         document.addEventListener('visibilitychange', () => {
             const playState = document.hidden ? 'paused' : 'running';
             document.querySelectorAll('#ambient-layer .ambient-item, #ambient-layer .butterfly-flutter')

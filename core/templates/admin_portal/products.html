@@ -90,18 +90,25 @@
                         </button>
                     </div>
                 </form>
+                <div class="d-flex flex-wrap gap-2 mt-3 pt-3 border-top" aria-label="Filter products by status">
+                    <a href="{% url 'admin_products' %}?status=all" class="btn btn-sm {% if status_filter == 'all' %}btn-primary{% else %}btn-outline-primary{% endif %}">All</a>
+                    <a href="{% url 'admin_products' %}?status=active" class="btn btn-sm {% if status_filter == 'active' %}btn-primary{% else %}btn-outline-primary{% endif %}">Active</a>
+                    <a href="{% url 'admin_products' %}?status=out_of_stock" class="btn btn-sm {% if status_filter == 'out_of_stock' %}btn-primary{% else %}btn-outline-primary{% endif %}">Out of Stock</a>
+                    <a href="{% url 'admin_products' %}?status=archived" class="btn btn-sm {% if status_filter == 'archived' %}btn-primary{% else %}btn-outline-primary{% endif %}">Archived</a>
+                    <a href="{% url 'admin_products' %}?status=deleted" class="btn btn-sm {% if status_filter == 'deleted' %}btn-primary{% else %}btn-outline-primary{% endif %}">Deleted</a>
+                </div>
             </div>
 
             <!-- Tabs: Gift Boxes vs Box Items -->
             <ul class="nav nav-pills mb-4 gap-2" id="catalogTabs" role="tablist">
                 <li class="nav-item">
                     <button class="nav-link active rounded-pill px-4" id="boxes-tab-btn" data-bs-toggle="pill" data-bs-target="#boxes-tab" type="button">
-                        <i class="fa-solid fa-box me-1"></i> Gift Boxes ({{ boxes.count }})
+                        <i class="fa-solid fa-box me-1"></i> Gift Boxes ({{ boxes.count|add:gift_box_history_count }})
                     </button>
                 </li>
                 <li class="nav-item">
                     <button class="nav-link rounded-pill px-4" id="items-tab-btn" data-bs-toggle="pill" data-bs-target="#items-tab" type="button">
-                        <i class="fa-solid fa-cookie-bite me-1"></i> Customizable Items ({{ items.count }})
+                        <i class="fa-solid fa-cookie-bite me-1"></i> Customizable Items ({{ items.count|add:box_item_history_count }})
                     </button>
                 </li>
             </ul>
@@ -139,31 +146,58 @@
                                             </span>
                                         </td>
                                         <td>
-                                            {% if box.is_active %}
+                                            {% if box.status == 'active' and box.stock > 0 %}
                                                 <span class="badge bg-success">Active</span>
+                                            {% elif box.status == 'out_of_stock' or box.stock == 0 %}
+                                                <span class="badge bg-warning text-dark">Out of Stock</span>
+                                            {% elif box.status == 'archived' %}
+                                                <span class="badge bg-secondary">Archived / Out of Stock</span>
+                                            {% elif box.status == 'deleted' %}
+                                                <span class="badge bg-danger">Out of Stock / Deleted</span>
                                             {% else %}
                                                 <span class="badge bg-secondary">Inactive</span>
                                             {% endif %}
                                         </td>
                                         <td class="text-end">
                                             <div class="d-flex justify-content-end gap-1">
-                                                <a href="{% url 'customizer_builder' box.id %}" target="_blank" class="btn btn-sm btn-light border" title="Preview Builder">
-                                                    <i class="fa-solid fa-arrow-up-right-from-square"></i>
-                                                </a>
+                                                {% if box.status == 'active' and box.stock > 0 %}
+                                                    <a href="{% url 'customizer_builder' box.id %}" target="_blank" class="btn btn-sm btn-light border" title="Preview Builder">
+                                                        <i class="fa-solid fa-arrow-up-right-from-square"></i>
+                                                    </a>
+                                                {% endif %}
                                                 <a href="{% url 'admin_box_edit' box.pk %}" class="btn btn-sm btn-glint-outline" title="Edit Box">
                                                     <i class="fa-solid fa-pen"></i>
                                                 </a>
-                                                <form method="POST" action="{% url 'admin_box_delete' box.pk %}" onsubmit="return confirm('Delete this gift box?');">
-                                                    {% csrf_token %}
-                                                    <button type="submit" class="btn btn-sm btn-outline-danger" title="Delete">
-                                                        <i class="fa-solid fa-trash"></i>
-                                                    </button>
-                                                </form>
+                                                {% if box.status == 'deleted' or box.status == 'out_of_stock' %}
+                                                    <form method="POST" action="{% url 'admin_box_restore' box.pk %}">
+                                                        {% csrf_token %}
+                                                        <button type="submit" class="btn btn-sm btn-outline-success" title="Restore">Restore</button>
+                                                    </form>
+                                                {% else %}
+                                                    <form method="POST" action="{% url 'admin_box_delete' box.pk %}" onsubmit="return confirm('Mark this gift box as deleted?');">
+                                                        {% csrf_token %}
+                                                        <button type="submit" class="btn btn-sm btn-outline-danger" title="Delete">
+                                                            <i class="fa-solid fa-trash"></i>
+                                                        </button>
+                                                    </form>
+                                                {% endif %}
                                             </div>
                                         </td>
                                     </tr>
                                     {% empty %}
                                         <tr><td colspan="6" class="text-center text-muted py-4">No gift boxes found</td></tr>
+                                    {% endfor %}
+                                    {% for version in product_history %}
+                                        {% if version.product_type == 'gift_box' %}
+                                            <tr class="table-secondary">
+                                                <td><span class="fw-bold">{{ version.snapshot.emoji }} {{ version.snapshot.name }}</span><small class="d-block text-muted">Previous version #{{ version.product_id }} · {{ version.archived_at|date:"M j, Y H:i" }}</small></td>
+                                                <td>{{ version.snapshot.event_name|default:"-" }}</td>
+                                                <td class="fw-bold">₹{{ version.snapshot.base_price }}</td>
+                                                <td>{{ version.snapshot.stock|default:"0" }} units</td>
+                                                <td><span class="badge bg-secondary">Archived / Out of Stock</span></td>
+                                                <td class="text-end text-muted small">Read-only history</td>
+                                            </tr>
+                                        {% endif %}
                                     {% endfor %}
                                 </tbody>
                             </table>
@@ -207,8 +241,14 @@
                                                 </span>
                                             </td>
                                             <td>
-                                                {% if item.is_active %}
+                                                {% if item.status == 'active' and item.stock > 0 %}
                                                     <span class="badge bg-success">Active</span>
+                                                {% elif item.status == 'out_of_stock' or item.stock == 0 %}
+                                                    <span class="badge bg-warning text-dark">Out of Stock</span>
+                                                {% elif item.status == 'archived' %}
+                                                    <span class="badge bg-secondary">Archived / Out of Stock</span>
+                                                {% elif item.status == 'deleted' %}
+                                                    <span class="badge bg-danger">Out of Stock / Deleted</span>
                                                 {% else %}
                                                     <span class="badge bg-secondary">Disabled</span>
                                                 {% endif %}
@@ -218,17 +258,36 @@
                                                     <a href="{% url 'admin_box_item_edit' item.pk %}" class="btn btn-sm btn-glint-outline" title="Edit Item">
                                                         <i class="fa-solid fa-pen"></i>
                                                     </a>
-                                                    <form method="POST" action="{% url 'admin_box_item_delete' item.pk %}" onsubmit="return confirm('Delete this customizable item?');">
-                                                        {% csrf_token %}
-                                                        <button type="submit" class="btn btn-sm btn-outline-danger" title="Delete">
-                                                            <i class="fa-solid fa-trash"></i>
-                                                        </button>
-                                                    </form>
+                                                    {% if item.status == 'deleted' or item.status == 'out_of_stock' %}
+                                                        <form method="POST" action="{% url 'admin_box_item_restore' item.pk %}">
+                                                            {% csrf_token %}
+                                                            <button type="submit" class="btn btn-sm btn-outline-success" title="Restore">Restore</button>
+                                                        </form>
+                                                    {% else %}
+                                                        <form method="POST" action="{% url 'admin_box_item_delete' item.pk %}" onsubmit="return confirm('Mark this customizable item as deleted?');">
+                                                            {% csrf_token %}
+                                                            <button type="submit" class="btn btn-sm btn-outline-danger" title="Delete">
+                                                                <i class="fa-solid fa-trash"></i>
+                                                            </button>
+                                                        </form>
+                                                    {% endif %}
                                                 </div>
                                             </td>
                                         </tr>
                                     {% empty %}
                                         <tr><td colspan="6" class="text-center text-muted py-4">No items found</td></tr>
+                                    {% endfor %}
+                                    {% for version in product_history %}
+                                        {% if version.product_type == 'box_item' %}
+                                            <tr class="table-secondary">
+                                                <td><span class="fw-bold">{{ version.snapshot.name }}</span><small class="d-block text-muted">Previous version #{{ version.product_id }} · {{ version.archived_at|date:"M j, Y H:i" }}</small></td>
+                                                <td>{% for category in version.snapshot.categories %}<span class="badge bg-light text-dark border">{{ category }}</span>{% empty %}Uncategorized{% endfor %}</td>
+                                                <td class="fw-bold text-primary">₹{{ version.snapshot.price }}</td>
+                                                <td>{{ version.snapshot.stock|default:"0" }} in stock</td>
+                                                <td><span class="badge bg-secondary">Archived / Out of Stock</span></td>
+                                                <td class="text-end text-muted small">Read-only history</td>
+                                            </tr>
+                                        {% endif %}
                                     {% endfor %}
                                 </tbody>
                             </table>

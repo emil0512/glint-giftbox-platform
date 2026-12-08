@@ -270,7 +270,11 @@
                                             <strong>From ₹{{ box.base_price }}</strong>
                                             <div class="d-flex gap-2">
                                                 <a href="{% url 'gift_box_detail' box.pk %}" class="btn btn-sm btn-glint-outline">Preview</a>
-                                                <a href="{% url 'customizer_builder' box.pk %}" class="btn btn-sm btn-glint-primary">Customize</a>
+                                                {% if box.stock > 0 %}
+                                                    <a href="{% url 'customizer_builder' box.pk %}" class="btn btn-sm btn-glint-primary">Customize</a>
+                                                {% else %}
+                                                    <button type="button" class="btn btn-sm btn-secondary" disabled>Out of Stock</button>
+                                                {% endif %}
                                             </div>
                                         </div>
                                     </div>

@@ -127,6 +127,7 @@
             <article class="popular-card">
                 <div class="popular-card__img-wrapper">
                     <span class="popular-card__badge">{{ box.emoji }} {{ box.event.name }}</span>
+                    {% if box.stock == 0 %}<span class="badge bg-secondary position-absolute top-50 start-50 translate-middle">Out of Stock</span>{% endif %}
                     {% if box.image %}
     <img class="popular-card__real-img" src="{{ box.image.url }}" alt="{{ box.name }}" loading="lazy" decoding="async" width="400" height="300">
 {% elif box.event.name == 'Anniversary' %}
@@ -152,9 +153,11 @@
                     <p>{{ box.description|truncatewords:14 }}</p>
                     <div class="popular-card__footer">
                         <span class="price-tag">₹{{ box.base_price }}</span>
-                        <a href="{% url 'customizer_builder' box.id %}" class="small-btn">
-                            Customize <i class="fa-solid fa-wand-magic-sparkles ms-1"></i>
-                        </a>
+                        {% if box.stock > 0 %}
+                            <a href="{% url 'customizer_builder' box.id %}" class="small-btn">Customize <i class="fa-solid fa-wand-magic-sparkles ms-1"></i></a>
+                        {% else %}
+                            <span class="small-btn disabled" aria-disabled="true">Out of Stock</span>
+                        {% endif %}
                     </div>
                 </div>
             </article>

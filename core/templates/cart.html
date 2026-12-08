@@ -31,11 +31,17 @@
                             <td>
                                 <h6 class="mb-0">{{ item.gift_box.emoji }} {{ item.gift_box.name }}</h6>
                                 <small class="text-muted">{{ item.gift_box.event.name }}</small>
+                                {% if not item.product_available %}
+                                    <span class="badge bg-secondary d-block mt-1">Out of Stock</span>
+                                {% endif %}
                             </td>
                             <td>
                                 {% for s_item in item.selections.all %}
                                     <span class="badge bg-light text-dark border me-1 mb-1">
                                         {{ s_item.item_name }} ({{ s_item.quantity }}x)
+                                        {% if not s_item.box_item_id or not s_item.box_item.is_available %}
+                                            <span class="badge bg-secondary">Out of Stock</span>
+                                        {% endif %}
                                     </span>
                                 {% endfor %}
                             </td>
@@ -52,10 +58,14 @@
                                         <button type="submit" class="btn btn-sm btn-outline-secondary">-</button>
                                     </form>
                                     <span class="fw-bold px-2">{{ item.quantity }}</span>
-                                    <form method="POST" action="{% url 'update_cart_quantity' item.id 'increase' %}">
-                                        {% csrf_token %}
-                                        <button type="submit" class="btn btn-sm btn-outline-secondary">+</button>
-                                    </form>
+                                    {% if item.product_available %}
+                                        <form method="POST" action="{% url 'update_cart_quantity' item.id 'increase' %}">
+                                            {% csrf_token %}
+                                            <button type="submit" class="btn btn-sm btn-outline-secondary">+</button>
+                                        </form>
+                                    {% else %}
+                                        <button type="button" class="btn btn-sm btn-outline-secondary" disabled>+</button>
+                                    {% endif %}
                                 </div>
                             </td>
                             <td>
@@ -63,7 +73,9 @@
                                 <strong>₹{{ item.total_price }}</strong>
                             </td>
                             <td>
-                                <a href="{% url 'customizer_builder' item.gift_box.id %}?edit_cart={{ item.id }}" class="btn btn-sm btn-outline-primary mb-1">Edit</a>
+                                {% if item.product_available %}
+                                    <a href="{% url 'customizer_builder' item.gift_box.id %}?edit_cart={{ item.id }}" class="btn btn-sm btn-outline-primary mb-1">Edit</a>
+                                {% endif %}
                                 <form method="POST" action="{% url 'remove_from_cart' item.id %}" class="d-inline" onsubmit="return confirm('Remove this item?');">
                                     {% csrf_token %}
                                     <button type="submit" class="btn btn-sm btn-danger">Remove</button>
@@ -118,9 +130,15 @@
                         <span class="fw-bold fs-4">₹{{ grand_total }}</span>
                     </div>
 
-                    <a href="{% url 'checkout' %}" class="btn btn-primary w-100">
-                        <i class="fa-solid fa-lock me-1"></i> Proceed to Checkout
-                    </a>
+                    {% if can_checkout %}
+                        <a href="{% url 'checkout' %}" class="btn btn-primary w-100">
+                            <i class="fa-solid fa-lock me-1"></i> Proceed to Checkout
+                        </a>
+                    {% else %}
+                        <button type="button" class="btn btn-secondary w-100" disabled>
+                            Out-of-stock items must be removed before checkout
+                        </button>
+                    {% endif %}
                 </div>
             </div>
         </div>

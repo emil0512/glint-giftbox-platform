@@ -1407,6 +1407,36 @@ textarea.form-control {
     font-weight: 700;
 }
 
+.password-input-wrapper {
+    position: relative;
+}
+
+.password-input-wrapper .form-control-custom {
+    padding-right: 3.25rem;
+}
+
+.password-toggle {
+    position: absolute;
+    top: 50%;
+    right: 0.85rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text-soft);
+    transform: translateY(-50%);
+}
+
+.password-toggle:hover,
+.password-toggle:focus-visible {
+    color: var(--rose-600);
+}
+
 .auth-help {
     font-size: 0.75rem;
     line-height: 1.5;

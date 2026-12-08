@@ -79,6 +79,9 @@
                         <div class="card-body">
                             <h3 class="h6 card-title">{{ item.name }}</h3>
                             <p class="small text-muted">{{ item.description|truncatewords:16 }}</p>
+                            {% if item.stock == 0 %}
+                                <span class="badge bg-secondary">Out of Stock</span>
+                            {% endif %}
                             <strong>₹{{ item.price }}</strong>
                         </div>
                     </div>
@@ -94,25 +97,34 @@
         {% for box in gift_boxes %}
             <div class="col-md-6 col-lg-4">
                 <div class="card h-100">
-                   {% if box.image %}
-    <img src="{{ box.image.url }}" alt="{{ box.name }}" class="card-img-top" style="height: 200px; object-fit: cover;" loading="lazy" decoding="async">
-{% elif box.event.name == 'Anniversary' %}
-    <img src="https://images.unsplash.com/photo-1512909006721-3d6018887383?auto=format&fit=crop&w=600&q=80" alt="{{ box.name }}" class="card-img-top" style="height: 200px; object-fit: cover;" loading="lazy" decoding="async">
-{% elif box.event.name == 'Baby Shower' %}
-    <img src="https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&w=600&q=80" alt="{{ box.name }}" class="card-img-top" style="height: 200px; object-fit: cover;" loading="lazy" decoding="async">
-{% elif box.event.name == 'Birthday' %}
-    <img src="https://images.unsplash.com/photo-1549465220-1a8b9238cd48?auto=format&fit=crop&w=600&q=80" alt="{{ box.name }}" class="card-img-top" style="height: 200px; object-fit: cover;" loading="lazy" decoding="async">
-{% elif box.event.name == 'Christmas & Holidays' %}
-    <img src="https://images.unsplash.com/photo-1543589077-47d81606c1bf?auto=format&fit=crop&w=600&q=80" alt="{{ box.name }}" class="card-img-top" style="height: 200px; object-fit: cover;" loading="lazy" decoding="async">
-{% elif box.event.name == 'Graduation' %}
-    <img src="https://images.unsplash.com/photo-1523580494863-6f3031224c94?auto=format&fit=crop&w=600&q=80" alt="{{ box.name }}" class="card-img-top" style="height: 200px; object-fit: cover;" loading="lazy" decoding="async">
-{% elif box.event.name == "Mother's Day" %}
-    <img src="https://images.unsplash.com/photo-1490750967868-88aa4486c946?auto=format&fit=crop&w=600&q=80" alt="{{ box.name }}" class="card-img-top" style="height: 200px; object-fit: cover;" loading="lazy" decoding="async">
-{% elif box.event.name == "Valentine's Day" %}
-    <img src="https://images.unsplash.com/photo-1518199266791-5375a83190b7?auto=format&fit=crop&w=600&q=80" alt="{{ box.name }}" class="card-img-top" style="height: 200px; object-fit: cover;" loading="lazy" decoding="async">
-{% else %}
-    <img src="https://images.unsplash.com/photo-1519741497674-611481863552?auto=format&fit=crop&w=600&q=80" alt="{{ box.name }}" class="card-img-top" style="height: 200px; object-fit: cover;" loading="lazy" decoding="async">
-{% endif %}
+                    {% if box.stock == 0 %}
+                        <div class="position-relative">
+                            {% if box.image %}
+                                <img src="{{ box.image.url }}" alt="{{ box.name }}" class="card-img-top" style="height: 200px; object-fit: cover; filter: grayscale(1);" loading="lazy" decoding="async">
+                            {% else %}
+                                <div class="bg-light d-flex align-items-center justify-content-center" style="height: 200px;"><span class="fs-1">{{ box.emoji|default:"🎁" }}</span></div>
+                            {% endif %}
+                            <span class="badge bg-secondary position-absolute top-50 start-50 translate-middle fs-6">Out of Stock</span>
+                        </div>
+                    {% elif box.image %}
+                        <img src="{{ box.image.url }}" alt="{{ box.name }}" class="card-img-top" style="height: 200px; object-fit: cover;" loading="lazy" decoding="async">
+                    {% elif box.event.name == 'Anniversary' %}
+                        <img src="https://images.unsplash.com/photo-1512909006721-3d6018887383?auto=format&fit=crop&w=600&q=80" alt="{{ box.name }}" class="card-img-top" style="height: 200px; object-fit: cover;" loading="lazy" decoding="async">
+                    {% elif box.event.name == 'Baby Shower' %}
+                        <img src="https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&w=600&q=80" alt="{{ box.name }}" class="card-img-top" style="height: 200px; object-fit: cover;" loading="lazy" decoding="async">
+                    {% elif box.event.name == 'Birthday' %}
+                        <img src="https://images.unsplash.com/photo-1549465220-1a8b9238cd48?auto=format&fit=crop&w=600&q=80" alt="{{ box.name }}" class="card-img-top" style="height: 200px; object-fit: cover;" loading="lazy" decoding="async">
+                    {% elif box.event.name == 'Christmas & Holidays' %}
+                        <img src="https://images.unsplash.com/photo-1543589077-47d81606c1bf?auto=format&fit=crop&w=600&q=80" alt="{{ box.name }}" class="card-img-top" style="height: 200px; object-fit: cover;" loading="lazy" decoding="async">
+                    {% elif box.event.name == 'Graduation' %}
+                        <img src="https://images.unsplash.com/photo-1523580494863-6f3031224c94?auto=format&fit=crop&w=600&q=80" alt="{{ box.name }}" class="card-img-top" style="height: 200px; object-fit: cover;" loading="lazy" decoding="async">
+                    {% elif box.event.name == "Mother's Day" %}
+                        <img src="https://images.unsplash.com/photo-1490750967868-88aa4486c946?auto=format&fit=crop&w=600&q=80" alt="{{ box.name }}" class="card-img-top" style="height: 200px; object-fit: cover;" loading="lazy" decoding="async">
+                    {% elif box.event.name == "Valentine's Day" %}
+                        <img src="https://images.unsplash.com/photo-1518199266791-5375a83190b7?auto=format&fit=crop&w=600&q=80" alt="{{ box.name }}" class="card-img-top" style="height: 200px; object-fit: cover;" loading="lazy" decoding="async">
+                    {% else %}
+                        <div class="bg-light d-flex align-items-center justify-content-center" style="height: 200px;"><span class="fs-1">{{ box.emoji|default:"🎁" }}</span></div>
+                    {% endif %}
                     <div class="card-body d-flex flex-column">
                         <span class="badge bg-secondary mb-2 align-self-start">{{ box.event.name }}</span>
                         <h5 class="card-title">{{ box.name }}</h5>
@@ -124,7 +136,11 @@
                             </div>
                             <div class="d-flex gap-2">
                                 <a href="{% url 'gift_box_detail' box.pk %}" class="btn btn-sm btn-outline-secondary">Preview</a>
-                                <a href="{% url 'customizer_builder' box.pk %}" class="btn btn-sm btn-primary">Build Box</a>
+                                {% if box.stock > 0 %}
+                                    <a href="{% url 'customizer_builder' box.pk %}" class="btn btn-sm btn-primary">Build Box</a>
+                                {% else %}
+                                    <button type="button" class="btn btn-sm btn-secondary" disabled>Out of Stock</button>
+                                {% endif %}
                             </div>
                         </div>
                     </div>

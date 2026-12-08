@@ -37,4 +37,5 @@ def cart_and_site_context(request):
         'nav_occasions': occasions,
         'nav_categories': categories,
         'is_admin_user': request.user.is_authenticated and (request.user.is_staff or request.user.is_superuser),
+        'auth_history_guard': request.session.pop('auth_history_guard', False),
     }

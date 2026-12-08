@@ -37,6 +37,13 @@ class EventOccasion(models.Model):
 
 
 class GiftBox(models.Model):
+    STATUS_CHOICES = [
+        ('active', 'Active'),
+        ('out_of_stock', 'Out of Stock'),
+        ('archived', 'Archived'),
+        ('deleted', 'Deleted'),
+    ]
+
     name = models.CharField(max_length=200)
     description = models.TextField(blank=True, default='')
     image = models.ImageField(upload_to='gift_boxes/', null=True, blank=True, default=None)
@@ -45,9 +52,11 @@ class GiftBox(models.Model):
     base_price = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('499.00'))
     is_active = models.BooleanField(default=True)
     stock = models.PositiveIntegerField(default=50)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='active')
 
     class Meta:
         ordering = ['name']
+        indexes = [models.Index(fields=['status'], name='giftbox_status_idx')]
 
     @property
     def default_items(self):
@@ -67,11 +76,17 @@ class GiftBox(models.Model):
     def image_url(self):
         return self.image.url if self.image else ''
 
+    @property
+    def is_available(self):
+        return self.status == 'active' and self.is_active and self.stock > 0
+
     def __str__(self):
         return f"{self.name} ({self.event.name})"
 
 
 class BoxItem(models.Model):
+    STATUS_CHOICES = GiftBox.STATUS_CHOICES
+
     name = models.CharField(max_length=150, unique=True)
     description = models.TextField(blank=True, default='')
     gift_boxes = models.ManyToManyField(
@@ -80,9 +95,11 @@ class BoxItem(models.Model):
     price = models.DecimalField(max_digits=10, decimal_places=2)
     stock = models.PositiveIntegerField(default=100)
     is_active = models.BooleanField(default=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='active')
 
     class Meta:
         ordering = ['name']
+        indexes = [models.Index(fields=['status'], name='boxitem_status_idx')]
 
     @property
     def categories(self):
@@ -100,8 +117,34 @@ class BoxItem(models.Model):
     def category_name(self):
         return ', '.join(self.categories.values_list('name', flat=True))
 
+    @property
+    def is_available(self):
+        return self.status == 'active' and self.is_active and self.stock > 0
+
     def __str__(self):
         return f"{self.name} (₹{self.price})"
+
+
+class ProductEditHistory(models.Model):
+    PRODUCT_TYPES = [
+        ('gift_box', 'Gift Box'),
+        ('box_item', 'Customizable Item'),
+    ]
+    STATUS_CHOICES = [('archived', 'Archived')]
+
+    product_type = models.CharField(max_length=20, choices=PRODUCT_TYPES)
+    product_id = models.PositiveBigIntegerField()
+    parent_id = models.PositiveBigIntegerField(null=True, blank=True)
+    snapshot = models.JSONField()
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='archived')
+    archived_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['-archived_at']
+        indexes = [models.Index(fields=['status', 'parent_id'], name='product_hist_status_parent_idx')]
+
+    def __str__(self):
+        return f"Archived {self.get_product_type_display()} #{self.product_id}"
 
 
 class Category(models.Model):
