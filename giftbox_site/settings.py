@@ -19,17 +19,17 @@ if not SECRET_KEY:
         raise ImproperlyConfigured('DJANGO_SECRET_KEY must be set when DEBUG is disabled.')
     SECRET_KEY = 'local-development-only-do-not-use-in-production'
 
-ALLOWED_HOSTS = os.environ.get('ALLOWED_HOSTS')
-if ALLOWED_HOSTS:
-    ALLOWED_HOSTS = [host.strip() for host in ALLOWED_HOSTS.split(',') if host.strip()]
-elif DEBUG:
-    ALLOWED_HOSTS = ['localhost', '127.0.0.1', '[::1]', '.devtunnels.ms', '.app.github.dev', '*']
-else:
-    from django.core.exceptions import ImproperlyConfigured
-    raise ImproperlyConfigured('ALLOWED_HOSTS must be configured when DEBUG is disabled.')
+# --- FIX 1: Force ALLOWED_HOSTS to accept everything for now ---
+ALLOWED_HOSTS = ['*']
+
+# --- FIX 2: Add Load Balancer DNS to CSRF trusted origins ---
 CSRF_TRUSTED_ORIGINS = os.environ.get('CSRF_TRUSTED_ORIGINS', '').split(',') if os.environ.get('CSRF_TRUSTED_ORIGINS') else []
 if DEBUG:
-    CSRF_TRUSTED_ORIGINS.extend(['https://*.devtunnels.ms', 'https://*.app.github.dev'])
+    CSRF_TRUSTED_ORIGINS.extend([
+        'https://*.devtunnels.ms', 
+        'https://*.app.github.dev',
+        'http://mylb-1030236543.ap-southeast-2.elb.amazonaws.com' # Your ALB DNS
+    ])
 
 # If on OpenShift, auto-trust the route host
 if os.environ.get('OPENSHIFT_APP_HOST'):
@@ -81,7 +81,6 @@ WSGI_APPLICATION = 'giftbox_site.wsgi.application'
 # Database: PostgreSQL on Render/OpenShift / SQLite fallback
 database_url = os.environ.get('DATABASE_URL', '').strip().strip("'\"")
 if database_url:
-    # Fix accidental missing scheme if pasted without 'postgres' or 'postgresql'
     if database_url.startswith('://'):
         database_url = f"postgresql{database_url}"
     elif database_url.startswith('postgres://'):
@@ -149,6 +148,10 @@ CSRF_COOKIE_SECURE = not DEBUG
 SECURE_SSL_REDIRECT = False  # OpenShift router terminates SSL
 SECURE_HSTS_SECONDS = 0 if DEBUG else 31536000
 SECURE_HSTS_INCLUDE_SUBDOMAINS = not DEBUG
+
+# --- FIX 3: Tell Django it is behind a proxy (AWS ALB) ---
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+USE_X_FORWARDED_HOST = True
 
 # Auth
 LOGIN_URL = 'login'
